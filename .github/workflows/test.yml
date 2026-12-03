@@ -1,0 +1,17 @@
+name: Test LongPathTools (Windows PowerShell 5.1)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  test-ps51:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run LongPathTools tests with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          Write-Host "PowerShell version: $($PSVersionTable.PSVersion)"
+          ./Test-LongPathTools.ps1
