@@ -1,4 +1,4 @@
-# Test-LongPathTools.ps1
+﻿# Test-LongPathTools.ps1
 # LongPathTools.ps1 の自己テスト（Windows PowerShell 5.1 専用）
 # 使い方: LongPathTools.ps1 と同じフォルダに置き、PS 5.1 で実行するだけ。
 # $env:TEMP 配下に一時フォルダを作り、260文字超の深い階層で各関数を検証し、

@@ -1,4 +1,4 @@
-# LongPathTools.ps1
+﻿# LongPathTools.ps1
 # PowerShell 5.1 用：260文字(MAX_PATH)を超えるパスでも使えるファイル操作ラッパー
 # 実装方針：\\?\ / \\?\UNC\ プレフィックス + .NET API
 # レビュー反映：ChatGPT（単一走査・スタック走査・再解析ポイント回避・-File/-Directory両指定対応）
