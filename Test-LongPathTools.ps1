@@ -9,6 +9,12 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $here 'LongPathTools.ps1')
 
 $script:results = @()
+function Test-SidEquals {
+    # ACEの IdentityReference は NTAccount（表示名）で返ることがあるため、SIDに変換して比較する
+    param($Rule, [string]$Sid)
+    try { $Rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -eq $Sid }
+    catch { $false }
+}
 function Assert-Test {
     param([string]$Name, [scriptblock]$Body)
     try {
@@ -92,10 +98,8 @@ try {
     Assert-Test 'Grant-LoAccess: Everyone(S-1-1-0) に AppendData を付与できる' {
         Grant-LoAccess $deep -Identity 'S-1-1-0' -Rights AppendData
         $acl = Get-LoAcl $deep
-        Write-Host "SDDL after grant: $($acl.Sddl)"
-        $acl.Access | ForEach-Object { Write-Host "ACE: $($_.IdentityReference.Value) | $($_.FileSystemRights) | $($_.AccessControlType) | Inherited=$($_.IsInherited)" }
         $rule = $acl.Access | Where-Object {
-            $_.IdentityReference.Value -eq 'S-1-1-0' -and -not $_.IsInherited -and
+            (Test-SidEquals $_ 'S-1-1-0') -and -not $_.IsInherited -and
             ($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::AppendData)
         }
         [bool]$rule
@@ -107,7 +111,7 @@ try {
         Set-LoAcl $deep2 -AclObject (Get-LoAcl $deep)
         $acl2 = Get-LoAcl $deep2
         $rule = $acl2.Access | Where-Object {
-            $_.IdentityReference.Value -eq 'S-1-1-0' -and -not $_.IsInherited -and
+            (Test-SidEquals $_ 'S-1-1-0') -and -not $_.IsInherited -and
             ($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::AppendData)
         }
         [bool]$rule
@@ -117,7 +121,7 @@ try {
         Revoke-LoAccess $deep -Identity 'S-1-1-0'
         $acl = Get-LoAcl $deep
         $rule = $acl.Access | Where-Object {
-            $_.IdentityReference.Value -eq 'S-1-1-0' -and -not $_.IsInherited
+            (Test-SidEquals $_ 'S-1-1-0') -and -not $_.IsInherited
         }
         -not [bool]$rule
     }
