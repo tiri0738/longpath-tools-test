@@ -323,11 +323,11 @@ function Set-LoAcl {
     # Set-Acl の長パス版。Get-LoAcl で取得・編集したオブジェクト（または SDDL）を書き戻す。DACLのみ対象。
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)]
+        [Parameter(Mandatory, Position = 0)]
         [string]$Path,
-        [Parameter(Mandatory, ParameterSetName = 'Object')]
+        [Parameter(Mandatory, Position = 1, ParameterSetName = 'Object')]
         [System.Security.AccessControl.FileSystemSecurity]$AclObject,
-        [Parameter(Mandatory, ParameterSetName = 'Sddl')]
+        [Parameter(Mandatory, Position = 1, ParameterSetName = 'Sddl')]
         [string]$Sddl
     )
     process {
@@ -382,7 +382,7 @@ function Grant-LoAccess {
         }
         $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($id, $Rights, $inherit, [System.Security.AccessControl.PropagationFlags]::None, $AccessType)
         $acl.AddAccessRule($rule)
-        Set-LoAcl $Path $acl
+        Set-LoAcl -Path $Path -AclObject $acl
     }
 }
 
@@ -400,7 +400,7 @@ function Revoke-LoAccess {
         $id = if ($Identity -match '^S-1-') { [System.Security.Principal.SecurityIdentifier]::new($Identity) }
               else { [System.Security.Principal.NTAccount]::new($Identity) }
         $acl.PurgeAccessRules($id)
-        Set-LoAcl $Path $acl
+        Set-LoAcl -Path $Path -AclObject $acl
     }
 }
 
