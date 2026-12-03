@@ -31,67 +31,104 @@ Write-Host "Base : $base"
 Write-Host "Deep : $deepFile (length $($deepFile.Length))"
 
 try {
-    Assert-Test 'ConvertTo-LongPath: 260超パスで例外なく変換できる' {
-        $lp = ConvertTo-LongPath $deepFile
+    Assert-Test 'ConvertTo-LoPath: 260超パスで例外なく変換できる' {
+        $lp = ConvertTo-LoPath $deepFile
         $lp.StartsWith('\\?\') -and $lp.Length -gt 260
     }
 
-    Assert-Test 'ConvertTo-LongPath: .. を含むパスが正規化される' {
-        $lp = ConvertTo-LongPath "$deep\sub\..\$fileName"
+    Assert-Test 'ConvertTo-LoPath: .. を含むパスが正規化される' {
+        $lp = ConvertTo-LoPath "$deep\sub\..\$fileName"
         ($lp -notmatch '\.\.') -and $lp.EndsWith($fileName)
     }
 
-    Assert-Test 'ConvertTo-LongPath: FileSystem以外（HKLM:）を拒否する' {
-        try { ConvertTo-LongPath 'HKLM:\SOFTWARE' | Out-Null; $false }
+    Assert-Test 'ConvertTo-LoPath: FileSystem以外（HKLM:）を拒否する' {
+        try { ConvertTo-LoPath 'HKLM:\SOFTWARE' | Out-Null; $false }
         catch { $true }
     }
 
-    Assert-Test 'New-LongDirectory + Test-LongPath: 深い階層を作成できる' {
-        New-LongDirectory $deep | Out-Null
-        Test-LongPath $deep
+    Assert-Test 'New-LoItem + Test-LoPath: 深い階層を作成できる' {
+        New-LoItem $deep | Out-Null
+        Test-LoPath $deep
     }
 
-    Assert-Test 'ファイル作成（.NET API）＋ Test-LongPath' {
-        [IO.File]::WriteAllText((ConvertTo-LongPath $deepFile), 'hello long path')
-        Test-LongPath $deepFile
+    Assert-Test 'ファイル作成（.NET API）＋ Test-LoPath' {
+        [IO.File]::WriteAllText((ConvertTo-LoPath $deepFile), 'hello long path')
+        Test-LoPath $deepFile
     }
 
-    Assert-Test 'Get-LongChildItem -Recurse: 深い階層のファイルを列挙できる' {
-        $items = @(Get-LongChildItem $base -Recurse -File)
+    Assert-Test 'Get-LoChildItem -Recurse: 深い階層のファイルを列挙できる' {
+        $items = @(Get-LoChildItem $base -Recurse -File)
         $items.Count -ge 1 -and ($items | Where-Object { $_.Name -eq $fileName })
     }
 
-    Assert-Test 'Get-LongChildItem: ファイルを直接指定するとそのファイルが返る' {
-        $items = @(Get-LongChildItem $deepFile)
+    Assert-Test 'Get-LoChildItem: ファイルを直接指定するとそのファイルが返る' {
+        $items = @(Get-LoChildItem $deepFile)
         $items.Count -eq 1 -and $items[0].Name -eq $fileName
     }
 
-    Assert-Test 'Get-LongChildItem: ファイル直接指定で -Filter が効く（不一致は0件）' {
-        $items = @(Get-LongChildItem $deepFile -Filter '*.xyz')
+    Assert-Test 'Get-LoChildItem: ファイル直接指定で -Filter が効く（不一致は0件）' {
+        $items = @(Get-LoChildItem $deepFile -Filter '*.xyz')
         $items.Count -eq 0
     }
 
     $copyDest = "$base\copy\$seg-copy"
-    Assert-Test 'Copy-LongItem: 深い階層へコピーできる' {
-        Copy-LongItem $deepFile "$copyDest\$fileName"
-        Test-LongPath "$copyDest\$fileName"
+    Assert-Test 'Copy-LoItem: 深い階層へコピーできる' {
+        Copy-LoItem $deepFile "$copyDest\$fileName"
+        Test-LoPath "$copyDest\$fileName"
     }
 
     $moveDest = "$base\move\$seg-move"
-    Assert-Test 'Move-LongItem: 同一ボリューム内で移動できる' {
-        Move-LongItem "$copyDest\$fileName" "$moveDest\$fileName"
-        (Test-LongPath "$moveDest\$fileName") -and -not (Test-LongPath "$copyDest\$fileName")
+    Assert-Test 'Move-LoItem: 同一ボリューム内で移動できる' {
+        Move-LoItem "$copyDest\$fileName" "$moveDest\$fileName"
+        (Test-LoPath "$moveDest\$fileName") -and -not (Test-LoPath "$copyDest\$fileName")
     }
 
-    Assert-Test 'Remove-LongItem -Recurse: 深い階層ごと削除できる' {
-        Remove-LongItem $base -Recurse -Force
-        -not (Test-LongPath $base)
+    # ---- ACL テスト ----
+    Assert-Test 'Get-LoAcl: 深い階層のACL（SDDL・所有者）を取得できる' {
+        $acl = Get-LoAcl $deep
+        $acl -and $acl.Sddl -and $acl.Owner -and @($acl.Access).Count -ge 1
+    }
+
+    Assert-Test 'Grant-LoAccess: Everyone(S-1-1-0) に AppendData を付与できる' {
+        Grant-LoAccess $deep -Identity 'S-1-1-0' -Rights AppendData
+        $acl = Get-LoAcl $deep
+        $rule = $acl.Access | Where-Object {
+            $_.IdentityReference.Value -eq 'S-1-1-0' -and -not $_.IsInherited -and
+            ($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::AppendData)
+        }
+        [bool]$rule
+    }
+
+    $deep2 = "$base\acl2\$seg-acl2"
+    Assert-Test 'Set-LoAcl: 別フォルダへACLをコピーできる' {
+        New-LoItem $deep2 | Out-Null
+        Set-LoAcl $deep2 -AclObject (Get-LoAcl $deep)
+        $acl2 = Get-LoAcl $deep2
+        $rule = $acl2.Access | Where-Object {
+            $_.IdentityReference.Value -eq 'S-1-1-0' -and -not $_.IsInherited -and
+            ($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::AppendData)
+        }
+        [bool]$rule
+    }
+
+    Assert-Test 'Revoke-LoAccess: 付与した規則を削除できる' {
+        Revoke-LoAccess $deep -Identity 'S-1-1-0'
+        $acl = Get-LoAcl $deep
+        $rule = $acl.Access | Where-Object {
+            $_.IdentityReference.Value -eq 'S-1-1-0' -and -not $_.IsInherited
+        }
+        -not [bool]$rule
+    }
+
+    Assert-Test 'Remove-LoItem -Recurse: 深い階層ごと削除できる' {
+        Remove-LoItem $base -Recurse -Force
+        -not (Test-LoPath $base)
     }
 }
 finally {
     # テストが途中で失敗しても掃除する（\\?\ 付きで直接削除）
     try {
-        $lpBase = ConvertTo-LongPath $base
+        $lpBase = ConvertTo-LoPath $base
         if ([IO.Directory]::Exists($lpBase)) { [IO.Directory]::Delete($lpBase, $true) }
     } catch { Write-Warning "Cleanup failed: $base ($($_.Exception.Message))" }
 }

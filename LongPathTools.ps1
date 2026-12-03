@@ -1,13 +1,26 @@
 ﻿# LongPathTools.ps1
 # PowerShell 5.1 用：260文字(MAX_PATH)を超えるパスでも使えるファイル操作ラッパー
-# 実装方針：\\?\ / \\?\UNC\ プレフィックス + .NET API
-# レビュー反映：ChatGPT（単一走査・スタック走査・再解析ポイント回避・-File/-Directory両指定対応）
-#              Gemini（AllDirectories廃止・フォルダ単位で例外を握って継続・相対パスはPSの現在位置基準・パイプライン対応）
-#              Kimi（UNC含む全パスの正規化・ファイルパス指定時はそのファイル自体を返す）
-# 第2ラウンド反映：Kimi（GetFullPath自体が長パスで例外→手動正規化にフォールバック／throw→Write-Error化）
-#              ChatGPT（FileSystem以外のプロバイダーを拒否／列挙不完全なら再帰削除を中止）
-#              Gemini（Path.Combine回避し手動結合／削除は1件失敗しても継続）
+# コマンド名は標準コマンドレットに Lo- を付けた形（Get-ChildItem -> Get-LoChildItem 等）
+# 実装方針：\\?\ / \\?\UNC\ プレフィックス + .NET API（ACLは Win32 API を直接使用）
+# レビュー反映：ChatGPT / Gemini / Kimi の2ラウンドレビュー + GitHub Actions(PS 5.1)実機テスト
+# 注意：このファイルは UTF-8（BOM付き）で保存すること。PS 5.1 は BOMなしUTF-8を ANSI として読み込む。
 # 使い方： . .\LongPathTools.ps1  で読み込んでから各関数を使う
+
+# --- ACL操作用 Win32 API（GetNamedSecurityInfo / SetNamedSecurityInfo） ---
+if (-not ('LoAcl.Native' -as [type])) {
+    Add-Type -Namespace LoAcl -Name Native -MemberDefinition @'
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern uint GetNamedSecurityInfoW(string pObjectName, int objectType, int securityInfo, out IntPtr ppsidOwner, out IntPtr ppsidGroup, out IntPtr ppDacl, out IntPtr ppSacl, out IntPtr ppSecurityDescriptor);
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern uint SetNamedSecurityInfoW(string pObjectName, int objectType, int securityInfo, IntPtr psidOwner, IntPtr psidGroup, IntPtr pDacl, IntPtr pSacl);
+        [DllImport("advapi32.dll")]
+        public static extern uint GetSecurityDescriptorLength(IntPtr pSecurityDescriptor);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        public static extern bool GetSecurityDescriptorDacl(IntPtr pSecurityDescriptor, out bool lpbDaclPresent, out IntPtr pDacl, out bool lpbDaclDefaulted);
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr LocalFree(IntPtr hMem);
+'@
+}
 
 function Resolve-PathSegments {
     # [IO.Path]::GetFullPath が長パスで例外を投げる環境向けの手動正規化（'.' '..' の解消）
@@ -27,7 +40,7 @@ function Resolve-PathSegments {
     return $root + '\' + ($segs -join '\')
 }
 
-function ConvertTo-LongPath {
+function ConvertTo-LoPath {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
@@ -57,7 +70,7 @@ function ConvertTo-LongPath {
     }
 }
 
-function ConvertFrom-LongPath {
+function ConvertFrom-LoPath {
     # \\?\UNC\server\... -> \\server\... / \\?\C:\... -> C:\... （表示・受け渡し用）
     [CmdletBinding()]
     param(
@@ -72,7 +85,7 @@ function ConvertFrom-LongPath {
     }
 }
 
-function Get-LongChildItem {
+function Get-LoChildItem {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, Position = 0, ValueFromPipeline, ValueFromPipelineByPropertyName)]
@@ -90,7 +103,7 @@ function Get-LongChildItem {
     }
     process {
         foreach ($inputPath in $Path) {
-            $root = ConvertTo-LongPath $inputPath
+            $root = ConvertTo-LoPath $inputPath
             if (-not $root) { continue }
             # ファイルを直接指定されたら、そのファイル自体を返す（gciと同じ挙動）
             if ([IO.File]::Exists($root)) {
@@ -126,7 +139,7 @@ function Get-LongChildItem {
                     }
                 }
                 catch {
-                    Write-Warning "列挙スキップ: $(ConvertFrom-LongPath $current) ($($_.Exception.Message))"
+                    Write-Warning "列挙スキップ: $(ConvertFrom-LoPath $current) ($($_.Exception.Message))"
                     continue
                 }
             }
@@ -134,7 +147,7 @@ function Get-LongChildItem {
     }
 }
 
-function Copy-LongItem {
+function Copy-LoItem {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
@@ -145,8 +158,8 @@ function Copy-LongItem {
         [switch]$Force
     )
     process {
-        $src = ConvertTo-LongPath $Path
-        $dst = ConvertTo-LongPath $Destination
+        $src = ConvertTo-LoPath $Path
+        $dst = ConvertTo-LoPath $Destination
         if (-not [IO.File]::Exists($src)) {
             Write-Error "Source file not found: $Path" -Category ObjectNotFound -TargetObject $Path
             return
@@ -168,7 +181,7 @@ function Copy-LongItem {
     }
 }
 
-function Move-LongItem {
+function Move-LoItem {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
@@ -178,12 +191,12 @@ function Move-LongItem {
         [string]$Destination
     )
     process {
-        $src = ConvertTo-LongPath $Path
-        $dst = ConvertTo-LongPath $Destination
+        $src = ConvertTo-LoPath $Path
+        $dst = ConvertTo-LoPath $Destination
         if ([IO.Directory]::Exists($dst)) {
             $dst = $dst.TrimEnd('\') + '\' + [IO.Path]::GetFileName($src.TrimEnd('\'))
         }
-        # 移動先の親フォルダが無ければ作る（手動で切り出す理由は Copy-LongItem と同じ）
+        # 移動先の親フォルダが無ければ作る（手動で切り出す理由は Copy-LoItem と同じ）
         $parent = $dst.Substring(0, $dst.LastIndexOf('\'))
         if ($parent -and -not [IO.Directory]::Exists($parent)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
         # 注意：File.Move / Directory.Move は同一ボリューム内のみ。ドライブをまたぐ移動は Copy→Remove で代替すること
@@ -193,7 +206,7 @@ function Move-LongItem {
     }
 }
 
-function Remove-LongItem {
+function Remove-LoItem {
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     param(
         [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
@@ -204,7 +217,7 @@ function Remove-LongItem {
     )
     process {
         if ($Force) { $ConfirmPreference = 'None' }
-        $lp = ConvertTo-LongPath $Path
+        $lp = ConvertTo-LoPath $Path
         if (-not $lp) { return }
         if ([IO.File]::Exists($lp)) {
             if ($PSCmdlet.ShouldProcess($Path, 'Remove File')) {
@@ -218,7 +231,7 @@ function Remove-LongItem {
                 if ($Recurse) {
                     # 列挙が不完全（アクセス拒否等）なら、消し残し事故を防ぐため削除自体を中止する
                     $enumWarnings = @(); $enumErrors = @()
-                    $items = @(Get-LongChildItem -Path $lp -Recurse -WarningVariable enumWarnings -ErrorVariable enumErrors)
+                    $items = @(Get-LoChildItem -Path $lp -Recurse -WarningVariable enumWarnings -ErrorVariable enumErrors)
                     if ($enumWarnings.Count -gt 0 -or $enumErrors.Count -gt 0) {
                         Write-Error "列挙が不完全なため削除を中止しました: $Path" -Category IncompleteParse -TargetObject $Path
                         return
@@ -245,7 +258,8 @@ function Remove-LongItem {
     }
 }
 
-function New-LongDirectory {
+function New-LoItem {
+    # フォルダ作成専用（New-Item -ItemType Directory の長パス版）
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
@@ -253,12 +267,12 @@ function New-LongDirectory {
         [string]$Path
     )
     process {
-        $lp = ConvertTo-LongPath $Path
+        $lp = ConvertTo-LoPath $Path
         [IO.DirectoryInfo]::new([IO.Directory]::CreateDirectory($lp).FullName)
     }
 }
 
-function Test-LongPath {
+function Test-LoPath {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
@@ -266,18 +280,137 @@ function Test-LongPath {
         [string]$Path
     )
     process {
-        $lp = ConvertTo-LongPath $Path
+        $lp = ConvertTo-LoPath $Path
         if (-not $lp) { return $false }
         # 注意：アクセス拒否の場合も false になる（.NETの仕様）
         [IO.File]::Exists($lp) -or [IO.Directory]::Exists($lp)
     }
 }
 
+# ================= ACL（アクセス権）操作 =================
+# .NET Framework の Get-Acl/Set-Acl 相当APIは長パスで失敗するため、
+# \\?\ パスをそのまま受け付ける Win32 API で読み書きする。
+
+function Get-LoAcl {
+    # Get-Acl の長パス版。戻り値は FileSecurity / DirectorySecurity（Get-Acl と同じ型）
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
+        [Alias('FullName')]
+        [string]$Path
+    )
+    process {
+        $lp = ConvertTo-LoPath $Path
+        if (-not $lp) { return }
+        $pOwner = [IntPtr]::Zero; $pGroup = [IntPtr]::Zero; $pDacl = [IntPtr]::Zero; $pSacl = [IntPtr]::Zero; $pSd = [IntPtr]::Zero
+        # OWNER(0x1) | GROUP(0x2) | DACL(0x4)
+        $rc = [LoAcl.Native]::GetNamedSecurityInfoW($lp, 1, 0x7, [ref]$pOwner, [ref]$pGroup, [ref]$pDacl, [ref]$pSacl, [ref]$pSd)
+        if ($rc -ne 0) { throw [ComponentModel.Win32Exception]::new([int]$rc, "GetNamedSecurityInfo failed: $Path") }
+        try {
+            $len = [LoAcl.Native]::GetSecurityDescriptorLength($pSd)
+            $bytes = New-Object 'byte[]' $len
+            [Runtime.InteropServices.Marshal]::Copy($pSd, $bytes, 0, $len)
+            $acl = if ([IO.Directory]::Exists($lp)) { [System.Security.AccessControl.DirectorySecurity]::new() }
+                   else { [System.Security.AccessControl.FileSecurity]::new() }
+            $acl.SetSecurityDescriptorBinaryForm($bytes)
+            return $acl
+        }
+        finally { [LoAcl.Native]::LocalFree($pSd) | Out-Null }
+    }
+}
+
+function Set-LoAcl {
+    # Set-Acl の長パス版。Get-LoAcl で取得・編集したオブジェクト（または SDDL）を書き戻す。DACLのみ対象。
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+        [Parameter(Mandatory, ParameterSetName = 'Object')]
+        [System.Security.AccessControl.FileSystemSecurity]$AclObject,
+        [Parameter(Mandatory, ParameterSetName = 'Sddl')]
+        [string]$Sddl
+    )
+    process {
+        $lp = ConvertTo-LoPath $Path
+        if (-not $lp) { return }
+        if ($PSCmdlet.ParameterSetName -eq 'Sddl') {
+            $obj = if ([IO.Directory]::Exists($lp)) { [System.Security.AccessControl.DirectorySecurity]::new() }
+                   else { [System.Security.AccessControl.FileSecurity]::new() }
+            $obj.SetSecurityDescriptorSddlForm($Sddl)
+            $AclObject = $obj
+        }
+        $bytes = $AclObject.GetSecurityDescriptorBinaryForm()
+        $pMem = [Runtime.InteropServices.Marshal]::AllocHGlobal($bytes.Length)
+        try {
+            [Runtime.InteropServices.Marshal]::Copy($bytes, 0, $pMem, $bytes.Length)
+            $present = $false; $pDacl = [IntPtr]::Zero; $defaulted = $false
+            if (-not [LoAcl.Native]::GetSecurityDescriptorDacl($pMem, [ref]$present, [ref]$pDacl, [ref]$defaulted)) {
+                throw [ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error(), 'GetSecurityDescriptorDacl failed')
+            }
+            # DACL(0x4) + 継承保護状態（PROTECTED=0x80000000 / UNPROTECTED=0x20000000）
+            $info = 0x4
+            if ($AclObject.AreAccessRulesProtected) { $info = $info -bor 0x80000000 } else { $info = $info -bor 0x20000000 }
+            $rc = [LoAcl.Native]::SetNamedSecurityInfoW($lp, 1, $info, [IntPtr]::Zero, [IntPtr]::Zero, $pDacl, [IntPtr]::Zero)
+            if ($rc -ne 0) { throw [ComponentModel.Win32Exception]::new([int]$rc, "SetNamedSecurityInfo failed: $Path") }
+        }
+        finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($pMem) }
+    }
+}
+
+function Grant-LoAccess {
+    # 指定アカウントに権限を付与（または拒否）する。フォルダは既定で子へ継承する。
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+        [Parameter(Mandatory)]
+        [string]$Identity,
+        [Parameter(Mandatory)]
+        [System.Security.AccessControl.FileSystemRights]$Rights,
+        [ValidateSet('Allow', 'Deny')]
+        [string]$AccessType = 'Allow',
+        [switch]$NoInherit
+    )
+    process {
+        $acl = Get-LoAcl $Path
+        $id = if ($Identity -match '^S-1-') { [System.Security.Principal.SecurityIdentifier]::new($Identity) }
+              else { [System.Security.Principal.NTAccount]::new($Identity) }
+        $lp = ConvertTo-LoPath $Path
+        $inherit = [System.Security.AccessControl.InheritanceFlags]::None
+        if ([IO.Directory]::Exists($lp) -and -not $NoInherit) {
+            $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+        }
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new($id, $Rights, $inherit, [System.Security.AccessControl.PropagationFlags]::None, $AccessType)
+        $acl.AddAccessRule($rule)
+        Set-LoAcl $Path $acl
+    }
+}
+
+function Revoke-LoAccess {
+    # 指定アカウントの（継承でない）アクセス規則をすべて削除する。
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+        [Parameter(Mandatory)]
+        [string]$Identity
+    )
+    process {
+        $acl = Get-LoAcl $Path
+        $id = if ($Identity -match '^S-1-') { [System.Security.Principal.SecurityIdentifier]::new($Identity) }
+              else { [System.Security.Principal.NTAccount]::new($Identity) }
+        $acl.PurgeAccessRules($id)
+        Set-LoAcl $Path $acl
+    }
+}
+
 # 使用例：
-#   Get-LongChildItem '\\server\share\deep\folder' -Recurse -File | Where-Object Length -gt 100MB
-#   Get-LongChildItem '\\server\share\temp' -Recurse -File -Filter '*.tmp' | Remove-LongItem -WhatIf
-#   Get-LongChildItem '\\server\share\folder' -Recurse -File | Copy-LongItem -Destination 'D:\backup'
+#   Get-LoChildItem '\\server\share\deep\folder' -Recurse -File | Where-Object Length -gt 100MB
+#   Get-LoChildItem '\\server\share\temp' -Recurse -File -Filter '*.tmp' | Remove-LoItem -WhatIf
+#   Get-LoAcl '\\server\share\deep\folder' | Format-List Owner, Sddl
+#   Grant-LoAccess '\\server\share\deep\folder' -Identity 'DOMAIN\Group1' -Rights ReadAndExecute
+#   Revoke-LoAccess '\\server\share\deep\folder' -Identity 'DOMAIN\Group1'
 # 注意：戻り値の FullName は \\?\UNC\... 形式。標準コマンドレットへ渡すと失敗することがあるので、
-#       表示や受け渡しには ConvertFrom-LongPath でプレフィックスを外すこと。
+#       表示や受け渡しには ConvertFrom-LoPath でプレフィックスを外すこと。
 # 注意：-Filter は .NET Framework のワイルドカード仕様で *.htm が *.html にも一致することがある。
 #       厳密に絞りたい場合は Where-Object { $_.Name -like '...' } を併用すること。
