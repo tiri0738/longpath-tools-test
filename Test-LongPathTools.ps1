@@ -92,6 +92,8 @@ try {
     Assert-Test 'Grant-LoAccess: Everyone(S-1-1-0) に AppendData を付与できる' {
         Grant-LoAccess $deep -Identity 'S-1-1-0' -Rights AppendData
         $acl = Get-LoAcl $deep
+        Write-Host "SDDL after grant: $($acl.Sddl)"
+        $acl.Access | ForEach-Object { Write-Host "ACE: $($_.IdentityReference.Value) | $($_.FileSystemRights) | $($_.AccessControlType) | Inherited=$($_.IsInherited)" }
         $rule = $acl.Access | Where-Object {
             $_.IdentityReference.Value -eq 'S-1-1-0' -and -not $_.IsInherited -and
             ($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::AppendData)
