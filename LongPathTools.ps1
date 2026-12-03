@@ -156,6 +156,9 @@ function Copy-LongItem {
         if ([IO.Directory]::Exists($dst)) {
             $dst = $dst.TrimEnd('\') + '\' + [IO.Path]::GetFileName($src.TrimEnd('\'))
         }
+        # コピー先の親フォルダが無ければ作る（GetDirectoryName は長パスで例外になり得るため手動で切り出す）
+        $parent = $dst.Substring(0, $dst.LastIndexOf('\'))
+        if ($parent -and -not [IO.Directory]::Exists($parent)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
         if ([IO.File]::Exists($dst) -and -not $Force) {
             Write-Error "Destination already exists: $Destination" -Category ResourceExists -TargetObject $Destination
             return
@@ -180,6 +183,9 @@ function Move-LongItem {
         if ([IO.Directory]::Exists($dst)) {
             $dst = $dst.TrimEnd('\') + '\' + [IO.Path]::GetFileName($src.TrimEnd('\'))
         }
+        # 移動先の親フォルダが無ければ作る（手動で切り出す理由は Copy-LongItem と同じ）
+        $parent = $dst.Substring(0, $dst.LastIndexOf('\'))
+        if ($parent -and -not [IO.Directory]::Exists($parent)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
         # 注意：File.Move / Directory.Move は同一ボリューム内のみ。ドライブをまたぐ移動は Copy→Remove で代替すること
         if ([IO.File]::Exists($src))           { [IO.File]::Move($src, $dst) }
         elseif ([IO.Directory]::Exists($src))  { [IO.Directory]::Move($src, $dst) }
@@ -193,9 +199,11 @@ function Remove-LongItem {
         [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
         [Alias('FullName')]
         [string]$Path,
-        [switch]$Recurse
+        [switch]$Recurse,
+        [switch]$Force
     )
     process {
+        if ($Force) { $ConfirmPreference = 'None' }
         $lp = ConvertTo-LongPath $Path
         if (-not $lp) { return }
         if ([IO.File]::Exists($lp)) {

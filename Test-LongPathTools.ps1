@@ -98,6 +98,7 @@ finally {
 
 Write-Host ''
 $script:results | Format-Table -AutoSize
+$script:results | Where-Object { $_.Result -ne 'PASS' } | ForEach-Object { Write-Host "FAILED: $($_.Test) => $($_.Result)" }
 $pass = @($script:results | Where-Object { $_.Result -eq 'PASS' }).Count
 Write-Host "Result: $pass / $($script:results.Count) PASS"
 if ($pass -ne $script:results.Count) { exit 1 }
