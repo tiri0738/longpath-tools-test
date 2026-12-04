@@ -77,6 +77,17 @@ try {
         $items.Count -eq 0
     }
 
+    Assert-Test 'Get-LoChildItem -Depth 1: 2階層目のフォルダまで返る' {
+        $items = @(Get-LoChildItem $base -Depth 1 -Directory)
+        $items.Count -eq 2
+    }
+
+    Assert-Test 'Get-LoChildItem -Depth: ファイルのある階層まで指定しないと届かない' {
+        $shallow = @(Get-LoChildItem $base -Depth 7 -File)
+        $deepEnough = @(Get-LoChildItem $base -Depth 8 -File)
+        $shallow.Count -eq 0 -and $deepEnough.Count -eq 1
+    }
+
     $copyDest = "$base\copy\$seg-copy"
     Assert-Test 'Copy-LoItem: 深い階層へコピーできる' {
         Copy-LoItem $deepFile "$copyDest\$fileName"
@@ -87,6 +98,45 @@ try {
     Assert-Test 'Move-LoItem: 同一ボリューム内で移動できる' {
         Move-LoItem "$copyDest\$fileName" "$moveDest\$fileName"
         (Test-LoPath "$moveDest\$fileName") -and -not (Test-LoPath "$copyDest\$fileName")
+    }
+
+    # ---- ワイルドカード テスト ----
+    [IO.File]::WriteAllText((ConvertTo-LoPath "$deep\a1.log"), 'log1')
+    [IO.File]::WriteAllText((ConvertTo-LoPath "$deep\a2.log"), 'log2')
+    [IO.File]::WriteAllText((ConvertTo-LoPath "$deep\b1.txt"), 'txt')
+
+    Assert-Test 'Get-LoChildItem: ワイルドカード（*.log）で一致分だけ返る' {
+        $items = @(Get-LoChildItem "$deep\*.log")
+        $items.Count -eq 2
+    }
+
+    Assert-Test 'Get-LoChildItem: ワイルドカード不一致は0件' {
+        $items = @(Get-LoChildItem "$deep\*.xyz" -ErrorAction SilentlyContinue)
+        $items.Count -eq 0
+    }
+
+    Assert-Test 'Get-LoChildItem: パス中間のワイルドカードが展開できる' {
+        $parts = $deepFile -split '\\'
+        $parts[[int]($parts.Count / 2)] = '*'
+        $items = @(Get-LoChildItem ($parts -join '\'))
+        $items.Count -eq 1 -and $items[0].Name -eq $fileName
+    }
+
+    Assert-Test 'Test-LoPath: ワイルドカード対応' {
+        (Test-LoPath "$deep\*.log") -and -not (Test-LoPath "$deep\*.xyz")
+    }
+
+    Assert-Test 'Copy-LoItem: ワイルドカードで複数ファイルをコピーできる' {
+        New-LoItem "$base\wildcopy" | Out-Null
+        Copy-LoItem "$deep\*.log" "$base\wildcopy" | Out-Null
+        (Test-LoPath "$base\wildcopy\a1.log") -and (Test-LoPath "$base\wildcopy\a2.log")
+    }
+
+    Assert-Test 'Remove-LoItem: ワイルドカードで複数ファイルを削除できる' {
+        [IO.File]::WriteAllText((ConvertTo-LoPath "$deep\c1.tmp"), 'x')
+        [IO.File]::WriteAllText((ConvertTo-LoPath "$deep\c2.tmp"), 'x')
+        Remove-LoItem "$deep\*.tmp" -Force
+        -not (Test-LoPath "$deep\c1.tmp") -and -not (Test-LoPath "$deep\c2.tmp") -and (Test-LoPath "$deep\a1.log")
     }
 
     # ---- ACL テスト ----
