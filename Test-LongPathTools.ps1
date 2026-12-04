@@ -139,6 +139,94 @@ try {
         -not (Test-LoPath "$deep\c1.tmp") -and -not (Test-LoPath "$deep\c2.tmp") -and (Test-LoPath "$deep\a1.log")
     }
 
+    # ---- 追加オプション テスト ----
+    Assert-Test 'LiteralPath: 角括弧を含むファイル名をそのまま扱える' {
+        [IO.File]::WriteAllText((ConvertTo-LoPath "$deep\data[1].txt"), 'x')
+        $items = @(Get-LoChildItem -LiteralPath "$deep\data[1].txt")
+        $items.Count -eq 1 -and $items[0].Name -eq 'data[1].txt' -and (Test-LoPath -LiteralPath "$deep\data[1].txt")
+    }
+
+    Assert-Test 'Get-LoChildItem -Include: 一致するものだけ返る' {
+        $items = @(Get-LoChildItem $deep -File -Include '*.log')
+        $items.Count -eq 2
+    }
+
+    Assert-Test 'Get-LoChildItem -Exclude: 一致するものが除外される' {
+        $all = @(Get-LoChildItem $deep -File)
+        $ex = @(Get-LoChildItem $deep -File -Exclude '*.log')
+        $ex.Count -eq ($all.Count - 2)
+    }
+
+    Assert-Test 'Get-LoChildItem -Name: 名前（文字列）だけ返る' {
+        $names = @(Get-LoChildItem $deep -Name)
+        ($names -contains 'a1.log') -and ($names[0] -is [string])
+    }
+
+    Assert-Test 'Get-LoChildItem -Attributes: 属性で絞れる' {
+        $b1 = ConvertTo-LoPath "$deep\b1.txt"
+        [IO.File]::SetAttributes($b1, [IO.FileAttributes]::Hidden)
+        try {
+            $items = @(Get-LoChildItem $deep -File -Attributes Hidden)
+            $items.Count -eq 1 -and $items[0].Name -eq 'b1.txt'
+        }
+        finally { [IO.File]::SetAttributes($b1, [IO.FileAttributes]::Normal) }
+    }
+
+    Assert-Test 'Get-LoItem: ファイル/フォルダ自体とワイルドカード' {
+        ((Get-LoItem $deepFile).Name -eq $fileName) -and (@(Get-LoItem "$deep\*.log").Count -eq 2)
+    }
+
+    Assert-Test 'Test-LoPath -PathType: Leaf/Container を区別できる' {
+        (Test-LoPath "$deep\a1.log" -PathType Leaf) -and
+        -not (Test-LoPath "$deep\a1.log" -PathType Container) -and
+        (Test-LoPath $deep -PathType Container)
+    }
+
+    Assert-Test 'Copy-LoItem -Recurse: フォルダを丸ごとコピーできる' {
+        New-LoItem "$base\srcdir\sub" | Out-Null
+        [IO.File]::WriteAllText((ConvertTo-LoPath "$base\srcdir\root.txt"), 'r')
+        [IO.File]::WriteAllText((ConvertTo-LoPath "$base\srcdir\sub\nested.txt"), 'n')
+        Copy-LoItem "$base\srcdir" "$base\dstdir" -Recurse | Out-Null
+        (Test-LoPath "$base\dstdir\root.txt") -and (Test-LoPath "$base\dstdir\sub\nested.txt")
+    }
+
+    Assert-Test 'Copy-LoItem -Recurse -Exclude: 除外ファイルはコピーされない' {
+        Copy-LoItem "$base\srcdir" "$base\dstdir2" -Recurse -Exclude 'nested.txt' | Out-Null
+        (Test-LoPath "$base\dstdir2\root.txt") -and -not (Test-LoPath "$base\dstdir2\sub\nested.txt")
+    }
+
+    Assert-Test 'Move-LoItem -Force: 既存ファイルを上書きできる（-Forceなしでは失敗）' {
+        New-LoItem "$base\mvtest" | Out-Null
+        [IO.File]::WriteAllText((ConvertTo-LoPath "$base\mvtest\m1.txt"), 'AAA')
+        [IO.File]::WriteAllText((ConvertTo-LoPath "$base\mvtest\m2.txt"), 'BBB')
+        Move-LoItem "$base\mvtest\m1.txt" "$base\mvtest\m2.txt" -ErrorAction SilentlyContinue
+        $before = [IO.File]::ReadAllText((ConvertTo-LoPath "$base\mvtest\m2.txt"))
+        Move-LoItem "$base\mvtest\m1.txt" "$base\mvtest\m2.txt" -Force
+        $after = [IO.File]::ReadAllText((ConvertTo-LoPath "$base\mvtest\m2.txt"))
+        $before -eq 'BBB' -and $after -eq 'AAA' -and -not (Test-LoPath "$base\mvtest\m1.txt")
+    }
+
+    Assert-Test 'Rename-LoItem: 名前を変更できる' {
+        $renamed = Rename-LoItem "$base\mvtest\m2.txt" 'renamed.txt' -PassThru
+        $renamed.Name -eq 'renamed.txt' -and (Test-LoPath "$base\mvtest\renamed.txt") -and -not (Test-LoPath "$base\mvtest\m2.txt")
+    }
+
+    Assert-Test 'New-LoItem -ItemType File: ファイル作成と -Value、既存エラー' {
+        New-LoItem "$base\newfile.txt" -ItemType File -Value 'hello' | Out-Null
+        $ok1 = [IO.File]::ReadAllText((ConvertTo-LoPath "$base\newfile.txt")) -eq 'hello'
+        New-LoItem "$base\newfile.txt" -ItemType File -Value 'overwrite?' -ErrorAction SilentlyContinue
+        $ok2 = [IO.File]::ReadAllText((ConvertTo-LoPath "$base\newfile.txt")) -eq 'hello'
+        New-LoItem "$base\newfile.txt" -ItemType File -Value 'forced' -Force | Out-Null
+        $ok3 = [IO.File]::ReadAllText((ConvertTo-LoPath "$base\newfile.txt")) -eq 'forced'
+        $ok1 -and $ok2 -and $ok3
+    }
+
+    Assert-Test 'Remove-LoItem -Recurse -Exclude: 除外ファイルだけ残る' {
+        Remove-LoItem $deep -Recurse -Force -Exclude '*.log'
+        (Test-LoPath "$deep\a1.log") -and (Test-LoPath "$deep\a2.log") -and
+        -not (Test-LoPath "$deep\$fileName") -and -not (Test-LoPath "$deep\b1.txt")
+    }
+
     # ---- ACL テスト ----
     Assert-Test 'Get-LoAcl: 深い階層のACL（SDDL・所有者）を取得できる' {
         $acl = Get-LoAcl $deep

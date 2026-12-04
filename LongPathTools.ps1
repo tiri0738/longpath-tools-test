@@ -135,15 +135,22 @@ function Expand-LoWildcard {
 }
 
 function Get-LoChildItem {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
     param(
-        [Parameter(Mandatory, Position = 0, ValueFromPipeline, ValueFromPipelineByPropertyName)]
+        [Parameter(Mandatory, Position = 0, ValueFromPipeline, ValueFromPipelineByPropertyName, ParameterSetName = 'Path')]
         [Alias('FullName')]
         [string[]]$Path,
+        [Parameter(Mandatory, Position = 0, ValueFromPipelineByPropertyName, ParameterSetName = 'LiteralPath')]
+        [Alias('PSPath')]
+        [string[]]$LiteralPath,
         [string]$Filter = '*',
+        [string[]]$Include,
+        [string[]]$Exclude,
         [switch]$Recurse,
         [switch]$File,
         [switch]$Directory,
+        [switch]$Name,
+        [IO.FileAttributes]$Attributes,
         [ValidateRange(0, 2147483647)]
         [int]$Depth
     )
@@ -155,12 +162,15 @@ function Get-LoChildItem {
         $maxDepth = 0
         if ($PSBoundParameters.ContainsKey('Depth')) { $maxDepth = $Depth }
         elseif ($Recurse) { $maxDepth = [int]::MaxValue }
+        $hasAttributes = $PSBoundParameters.ContainsKey('Attributes')
     }
     process {
-        foreach ($inputPath in $Path) {
-            # ワイルドカード指定は実在パスに展開してから処理する
+        $isLiteral = $PSCmdlet.ParameterSetName -eq 'LiteralPath'
+        $inputPaths = if ($isLiteral) { $LiteralPath } else { $Path }
+        foreach ($inputPath in $inputPaths) {
+            # ワイルドカード指定は実在パスに展開してから処理する（-LiteralPath では展開しない）
             $targets = @($inputPath)
-            if (Test-LoWildcard $inputPath) {
+            if (-not $isLiteral -and (Test-LoWildcard $inputPath)) {
                 $targets = @(Expand-LoWildcard $inputPath)
                 if ($targets.Count -eq 0) {
                     Write-Error "Path not found: $inputPath" -Category ObjectNotFound -TargetObject $inputPath
@@ -172,7 +182,12 @@ function Get-LoChildItem {
             if (-not $root) { continue }
             # ファイルを直接指定されたら、そのファイル自体を返す（gciと同じ挙動）
             if ([IO.File]::Exists($root)) {
-                if ($includeFiles -and ([IO.Path]::GetFileName($root) -like $Filter)) { [IO.FileInfo]::new($root) }
+                $fileItem = [IO.FileInfo]::new($root)
+                $matched = $includeFiles -and ($fileItem.Name -like $Filter)
+                if ($Include) { $matched = $matched -and [bool]($Include | Where-Object { $fileItem.Name -like $_ }) }
+                if ($Exclude) { $matched = $matched -and -not ($Exclude | Where-Object { $fileItem.Name -like $_ }) }
+                if ($hasAttributes) { $matched = $matched -and (($fileItem.Attributes -band $Attributes) -eq $Attributes) }
+                if ($matched) { if ($Name) { $fileItem.Name } else { $fileItem } }
                 continue
             }
             if (-not [IO.Directory]::Exists($root)) {
@@ -190,6 +205,9 @@ function Get-LoChildItem {
                     $dirInfo = [IO.DirectoryInfo]::new($current)
                     foreach ($item in $dirInfo.EnumerateFileSystemInfos('*')) {
                         $matched = $item.Name -like $Filter
+                        if ($Include) { $matched = $matched -and [bool]($Include | Where-Object { $item.Name -like $_ }) }
+                        if ($Exclude) { $matched = $matched -and -not ($Exclude | Where-Object { $item.Name -like $_ }) }
+                        if ($hasAttributes) { $matched = $matched -and (($item.Attributes -band $Attributes) -eq $Attributes) }
                         if ($item -is [IO.DirectoryInfo]) {
                             if (($node.Depth + 1) -le $maxDepth) {
                                 # ジャンクション/シンボリックリンクは無限ループ防止のため潜らない
@@ -197,10 +215,14 @@ function Get-LoChildItem {
                                     $stack.Push([pscustomobject]@{ Path = $item.FullName; Depth = $node.Depth + 1 })
                                 }
                             }
-                            if ($includeDirs -and $matched) { $item }
+                            if ($includeDirs -and $matched) {
+                                if ($Name) { $item.FullName.Substring($root.Length).TrimStart('\') } else { $item }
+                            }
                         }
                         else {
-                            if ($includeFiles -and $matched) { $item }
+                            if ($includeFiles -and $matched) {
+                                if ($Name) { $item.FullName.Substring($root.Length).TrimStart('\') } else { $item }
+                            }
                         }
                     }
                 }
@@ -215,107 +237,194 @@ function Get-LoChildItem {
 }
 
 function Copy-LoItem {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
     param(
-        [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
+        [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName, ParameterSetName = 'Path')]
         [Alias('FullName')]
         [string]$Path,
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName, ParameterSetName = 'LiteralPath')]
+        [Alias('PSPath')]
+        [string]$LiteralPath,
+        [Parameter(Mandatory)]
+        [string]$Destination,
+        [switch]$Recurse,
+        [string[]]$Exclude,
+        [switch]$Force
+    )
+    process {
+        $isLiteral = $PSCmdlet.ParameterSetName -eq 'LiteralPath'
+        $srcPath = if ($isLiteral) { $LiteralPath } else { $Path }
+        # ワイルドカード指定は実在パスに展開し、一致したものすべてをコピーする
+        $targets = @($srcPath)
+        if (-not $isLiteral -and (Test-LoWildcard $srcPath)) {
+            $targets = @(Expand-LoWildcard $srcPath)
+            if ($targets.Count -eq 0) {
+                Write-Error "Path not found: $srcPath" -Category ObjectNotFound -TargetObject $srcPath
+                return
+            }
+        }
+        foreach ($onePath in $targets) {
+        if ($Exclude -and ($Exclude | Where-Object { [IO.Path]::GetFileName($onePath.TrimEnd('\')) -like $_ })) { continue }
+        $src = ConvertTo-LoPath $onePath
+        $dst = ConvertTo-LoPath $Destination
+        if ([IO.File]::Exists($src)) {
+            # コピー先が既存フォルダならファイル名を付ける（Copy-Item風）
+            # \\?\ 付きパスでは Path.Combine が不安定なことがあるため手動で結合する
+            if ([IO.Directory]::Exists($dst)) {
+                $dst = $dst.TrimEnd('\') + '\' + [IO.Path]::GetFileName($src.TrimEnd('\'))
+            }
+            # コピー先の親フォルダが無ければ作る（GetDirectoryName は長パスで例外になり得るため手動で切り出す）
+            $parent = $dst.Substring(0, $dst.LastIndexOf('\'))
+            if ($parent -and -not [IO.Directory]::Exists($parent)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
+            if ([IO.File]::Exists($dst) -and -not $Force) {
+                Write-Error "Destination already exists: $Destination" -Category ResourceExists -TargetObject $Destination
+                continue
+            }
+            [IO.File]::Copy($src, $dst, [bool]$Force)
+            [IO.FileInfo]::new($dst)
+        }
+        elseif ([IO.Directory]::Exists($src)) {
+            # フォルダコピー：コピー先が既存フォルダなら配下に同名フォルダを作る（Copy-Item風）
+            # -Recurse なしでは空フォルダだけ作る（Copy-Item と同じ）
+            $target = $dst
+            if ([IO.Directory]::Exists($dst)) {
+                $target = $dst.TrimEnd('\') + '\' + [IO.Path]::GetFileName($src.TrimEnd('\'))
+            }
+            [IO.Directory]::CreateDirectory($target) | Out-Null
+            if ($Recurse) {
+                $excludedDirs = @()
+                foreach ($it in @(Get-LoChildItem -Path $src -Recurse)) {
+                    $underExcluded = $false
+                    foreach ($ed in $excludedDirs) { if ($it.FullName.StartsWith($ed + '\')) { $underExcluded = $true; break } }
+                    if ($underExcluded) { continue }
+                    if ($Exclude -and ($Exclude | Where-Object { $it.Name -like $_ })) {
+                        if ($it -is [IO.DirectoryInfo]) { $excludedDirs += $it.FullName }
+                        continue
+                    }
+                    $rel = $it.FullName.Substring($src.Length).TrimStart('\')
+                    $destPath = $target.TrimEnd('\') + '\' + $rel
+                    if ($it -is [IO.DirectoryInfo]) {
+                        [IO.Directory]::CreateDirectory($destPath) | Out-Null
+                    }
+                    else {
+                        $par = $destPath.Substring(0, $destPath.LastIndexOf('\'))
+                        if ($par -and -not [IO.Directory]::Exists($par)) { [IO.Directory]::CreateDirectory($par) | Out-Null }
+                        if ([IO.File]::Exists($destPath) -and -not $Force) {
+                            Write-Error "Destination already exists: $destPath" -Category ResourceExists -TargetObject $destPath
+                            continue
+                        }
+                        [IO.File]::Copy($it.FullName, $destPath, [bool]$Force)
+                    }
+                }
+            }
+            [IO.DirectoryInfo]::new($target)
+        }
+        else {
+            Write-Error "Path not found: $onePath" -Category ObjectNotFound -TargetObject $onePath
+        }
+        }
+    }
+}
+
+function Get-LoVolumeRoot {
+    # 長パス形式からボリューム識別子（ドライブ文字 or UNC共有）を返す
+    param([Parameter(Mandatory)][string]$LongPath)
+    if ($LongPath -match '^\\\\\?\\UNC\\([^\\]+\\[^\\]+)') { return $Matches[1] }
+    if ($LongPath -match '^\\\\\?\\([a-zA-Z]:)') { return $Matches[1] }
+    return ''
+}
+
+function Move-LoItem {
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
+    param(
+        [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName, ParameterSetName = 'Path')]
+        [Alias('FullName')]
+        [string]$Path,
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName, ParameterSetName = 'LiteralPath')]
+        [Alias('PSPath')]
+        [string]$LiteralPath,
         [Parameter(Mandatory)]
         [string]$Destination,
         [switch]$Force
     )
     process {
-        # ワイルドカード指定は実在パスに展開し、一致したファイルすべてをコピーする
-        $targets = @($Path)
-        if (Test-LoWildcard $Path) {
-            $targets = @(Expand-LoWildcard $Path)
-            if ($targets.Count -eq 0) {
-                Write-Error "Path not found: $Path" -Category ObjectNotFound -TargetObject $Path
-                return
-            }
-        }
-        foreach ($onePath in $targets) {
-        $src = ConvertTo-LoPath $onePath
-        $dst = ConvertTo-LoPath $Destination
-        if (-not [IO.File]::Exists($src)) {
-            Write-Error "Source file not found: $onePath" -Category ObjectNotFound -TargetObject $onePath
-            continue
-        }
-        # コピー先が既存フォルダならファイル名を付ける（Copy-Item風）
-        # \\?\ 付きパスでは Path.Combine が不安定なことがあるため手動で結合する
-        if ([IO.Directory]::Exists($dst)) {
-            $dst = $dst.TrimEnd('\') + '\' + [IO.Path]::GetFileName($src.TrimEnd('\'))
-        }
-        # コピー先の親フォルダが無ければ作る（GetDirectoryName は長パスで例外になり得るため手動で切り出す）
-        $parent = $dst.Substring(0, $dst.LastIndexOf('\'))
-        if ($parent -and -not [IO.Directory]::Exists($parent)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
-        if ([IO.File]::Exists($dst) -and -not $Force) {
-            Write-Error "Destination already exists: $Destination" -Category ResourceExists -TargetObject $Destination
-            continue
-        }
-        [IO.File]::Copy($src, $dst, [bool]$Force)
-        [IO.FileInfo]::new($dst)
-        }
-    }
-}
-
-function Move-LoItem {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
-        [Alias('FullName')]
-        [string]$Path,
-        [Parameter(Mandatory)]
-        [string]$Destination
-    )
-    process {
+        $isLiteral = $PSCmdlet.ParameterSetName -eq 'LiteralPath'
+        $srcPath = if ($isLiteral) { $LiteralPath } else { $Path }
         # ワイルドカード指定は実在パスに展開し、一致したものすべてを移動する
-        $targets = @($Path)
-        if (Test-LoWildcard $Path) {
-            $targets = @(Expand-LoWildcard $Path)
+        $targets = @($srcPath)
+        if (-not $isLiteral -and (Test-LoWildcard $srcPath)) {
+            $targets = @(Expand-LoWildcard $srcPath)
             if ($targets.Count -eq 0) {
-                Write-Error "Path not found: $Path" -Category ObjectNotFound -TargetObject $Path
+                Write-Error "Path not found: $srcPath" -Category ObjectNotFound -TargetObject $srcPath
                 return
             }
         }
         foreach ($onePath in $targets) {
         $src = ConvertTo-LoPath $onePath
         $dst = ConvertTo-LoPath $Destination
+        if (-not ([IO.File]::Exists($src) -or [IO.Directory]::Exists($src))) {
+            Write-Error "Path not found: $onePath" -Category ObjectNotFound -TargetObject $onePath
+            continue
+        }
         if ([IO.Directory]::Exists($dst)) {
             $dst = $dst.TrimEnd('\') + '\' + [IO.Path]::GetFileName($src.TrimEnd('\'))
         }
         # 移動先の親フォルダが無ければ作る（手動で切り出す理由は Copy-LoItem と同じ）
         $parent = $dst.Substring(0, $dst.LastIndexOf('\'))
         if ($parent -and -not [IO.Directory]::Exists($parent)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
-        # 注意：File.Move / Directory.Move は同一ボリューム内のみ。ドライブをまたぐ移動は Copy→Remove で代替すること
-        if ([IO.File]::Exists($src))           { [IO.File]::Move($src, $dst) }
-        elseif ([IO.Directory]::Exists($src))  { [IO.Directory]::Move($src, $dst) }
-        else { Write-Error "Path not found: $onePath" -Category ObjectNotFound -TargetObject $onePath }
+        if ((Get-LoVolumeRoot $src) -ne (Get-LoVolumeRoot $dst)) {
+            # ドライブ（共有）をまたぐ移動は Move API が使えないため、コピー→削除で代替する
+            Copy-LoItem -Path $onePath -Destination $Destination -Recurse -Force:$Force | Out-Null
+            if ($?) { Remove-LoItem -Path $onePath -Recurse -Force }
+            continue
+        }
+        # 同一ボリューム内：既存ファイルへの上書きは -Force のときだけ（先に消してから Move）
+        if ([IO.File]::Exists($dst) -and [IO.File]::Exists($src)) {
+            if ($Force) { [IO.File]::Delete($dst) }
+            else {
+                Write-Error "Destination already exists: $Destination" -Category ResourceExists -TargetObject $Destination
+                continue
+            }
+        }
+        try {
+            if ([IO.File]::Exists($src))           { [IO.File]::Move($src, $dst) }
+            elseif ([IO.Directory]::Exists($src))  { [IO.Directory]::Move($src, $dst) }
+        }
+        catch {
+            Write-Error "移動に失敗しました: $onePath -> $Destination ($($_.Exception.Message))" -TargetObject $onePath
+        }
         }
     }
 }
 
 function Remove-LoItem {
-    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium', DefaultParameterSetName = 'Path')]
     param(
-        [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
+        [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName, ParameterSetName = 'Path')]
         [Alias('FullName')]
         [string]$Path,
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName, ParameterSetName = 'LiteralPath')]
+        [Alias('PSPath')]
+        [string]$LiteralPath,
         [switch]$Recurse,
+        [string[]]$Exclude,
         [switch]$Force
     )
     process {
         if ($Force) { $ConfirmPreference = 'None' }
+        $isLiteral = $PSCmdlet.ParameterSetName -eq 'LiteralPath'
+        $srcPath = if ($isLiteral) { $LiteralPath } else { $Path }
         # ワイルドカード指定は実在パスに展開し、一致したものすべてを削除する
-        $targets = @($Path)
-        if (Test-LoWildcard $Path) {
-            $targets = @(Expand-LoWildcard $Path)
+        $targets = @($srcPath)
+        if (-not $isLiteral -and (Test-LoWildcard $srcPath)) {
+            $targets = @(Expand-LoWildcard $srcPath)
             if ($targets.Count -eq 0) {
-                Write-Error "Path not found: $Path" -Category ObjectNotFound -TargetObject $Path
+                Write-Error "Path not found: $srcPath" -Category ObjectNotFound -TargetObject $srcPath
                 return
             }
         }
         foreach ($onePath in $targets) {
+        if ($Exclude -and ($Exclude | Where-Object { [IO.Path]::GetFileName($onePath.TrimEnd('\')) -like $_ })) { continue }
         $lp = ConvertTo-LoPath $onePath
         if (-not $lp) { continue }
         if ([IO.File]::Exists($lp)) {
@@ -335,6 +444,21 @@ function Remove-LoItem {
                         Write-Error "列挙が不完全なため削除を中止しました: $onePath" -Category InvalidData -TargetObject $onePath
                         continue
                     }
+                    if ($Exclude) {
+                        # 除外に一致する項目と、その配下は削除対象から外す
+                        $excludedDirs = @(); $kept = @()
+                        foreach ($it in $items) {
+                            $underExcluded = $false
+                            foreach ($ed in $excludedDirs) { if ($it.FullName.StartsWith($ed + '\')) { $underExcluded = $true; break } }
+                            if ($underExcluded) { continue }
+                            if ($Exclude | Where-Object { $it.Name -like $_ }) {
+                                if ($it -is [IO.DirectoryInfo]) { $excludedDirs += $it.FullName }
+                                continue
+                            }
+                            $kept += $it
+                        }
+                        $items = $kept
+                    }
                     # 深い順（区切り文字数→文字数）に並べ、1件の失敗で全体が止まらないよう個別に例外を握る
                     $depthKey = { '{0:D6}|{1:D8}' -f ($_.FullName -split '\\').Count, $_.FullName.Length }
                     foreach ($it in ($items | Sort-Object $depthKey -Descending)) {
@@ -348,7 +472,10 @@ function Remove-LoItem {
                     }
                 }
                 try { [IO.Directory]::Delete($lp, $false) }
-                catch { Write-Error "削除に失敗しました（空でないフォルダには -Recurse が必要です）: $onePath" -TargetObject $onePath }
+                catch {
+                    if ($Exclude) { Write-Warning "除外対象が残っているためフォルダを削除しませんでした: $onePath" }
+                    else { Write-Error "削除に失敗しました（空でないフォルダには -Recurse が必要です）: $onePath" -TargetObject $onePath }
+                }
             }
         }
         else {
@@ -359,35 +486,156 @@ function Remove-LoItem {
 }
 
 function New-LoItem {
-    # フォルダ作成専用（New-Item -ItemType Directory の長パス版）
-    [CmdletBinding()]
+    # New-Item の長パス版。既定はフォルダ作成、-ItemType File でファイル作成も可能。
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
     param(
-        [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
+        [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName, ParameterSetName = 'Path')]
         [Alias('FullName')]
-        [string]$Path
+        [string]$Path,
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName, ParameterSetName = 'LiteralPath')]
+        [Alias('PSPath')]
+        [string]$LiteralPath,
+        [ValidateSet('Directory', 'File')]
+        [string]$ItemType = 'Directory',
+        [string]$Value,
+        [switch]$Force
     )
     process {
-        $lp = ConvertTo-LoPath $Path
-        [IO.DirectoryInfo]::new([IO.Directory]::CreateDirectory($lp).FullName)
+        $p = if ($PSCmdlet.ParameterSetName -eq 'LiteralPath') { $LiteralPath } else { $Path }
+        $lp = ConvertTo-LoPath $p
+        if (-not $lp) { return }
+        if ($ItemType -eq 'Directory') {
+            [IO.DirectoryInfo]::new([IO.Directory]::CreateDirectory($lp).FullName)
+        }
+        else {
+            $parent = $lp.Substring(0, $lp.LastIndexOf('\'))
+            if ($parent -and -not [IO.Directory]::Exists($parent)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
+            if ([IO.File]::Exists($lp) -and -not $Force) {
+                Write-Error "File already exists: $p" -Category ResourceExists -TargetObject $p
+                return
+            }
+            if ($PSBoundParameters.ContainsKey('Value')) {
+                [IO.File]::WriteAllText($lp, $Value)
+            }
+            else {
+                $fs = [IO.File]::Create($lp); $fs.Close()
+            }
+            [IO.FileInfo]::new($lp)
+        }
     }
 }
 
 function Test-LoPath {
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
     param(
-        [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName)]
+        [Parameter(Mandatory, ValueFromPipeline, ValueFromPipelineByPropertyName, ParameterSetName = 'Path')]
         [Alias('FullName')]
-        [string]$Path
+        [string]$Path,
+        [Parameter(Mandatory, ValueFromPipelineByPropertyName, ParameterSetName = 'LiteralPath')]
+        [Alias('PSPath')]
+        [string]$LiteralPath,
+        [ValidateSet('Any', 'Leaf', 'Container')]
+        [string]$PathType = 'Any'
     )
     process {
-        if (Test-LoWildcard $Path) {
-            $found = @(Expand-LoWildcard $Path)
-            return ($found.Count -ge 1)
-        }
-        $lp = ConvertTo-LoPath $Path
-        if (-not $lp) { return $false }
+        $isLiteral = $PSCmdlet.ParameterSetName -eq 'LiteralPath'
+        $p = if ($isLiteral) { $LiteralPath } else { $Path }
         # 注意：アクセス拒否の場合も false になる（.NETの仕様）
-        [IO.File]::Exists($lp) -or [IO.Directory]::Exists($lp)
+        $checkOne = {
+            param([string]$lp)
+            switch ($PathType) {
+                'Leaf'      { [IO.File]::Exists($lp) }
+                'Container' { [IO.Directory]::Exists($lp) }
+                default     { [IO.File]::Exists($lp) -or [IO.Directory]::Exists($lp) }
+            }
+        }
+        if (-not $isLiteral -and (Test-LoWildcard $p)) {
+            foreach ($m in @(Expand-LoWildcard $p)) {
+                if (& $checkOne (ConvertTo-LoPath $m)) { return $true }
+            }
+            return $false
+        }
+        $lp = ConvertTo-LoPath $p
+        if (-not $lp) { return $false }
+        & $checkOne $lp
+    }
+}
+
+function Get-LoItem {
+    # Get-Item の長パス版。ファイル/フォルダ自体の情報を返す。
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
+    param(
+        [Parameter(Mandatory, Position = 0, ValueFromPipeline, ValueFromPipelineByPropertyName, ParameterSetName = 'Path')]
+        [Alias('FullName')]
+        [string[]]$Path,
+        [Parameter(Mandatory, Position = 0, ValueFromPipelineByPropertyName, ParameterSetName = 'LiteralPath')]
+        [Alias('PSPath')]
+        [string[]]$LiteralPath
+    )
+    process {
+        $isLiteral = $PSCmdlet.ParameterSetName -eq 'LiteralPath'
+        $inputs = if ($isLiteral) { $LiteralPath } else { $Path }
+        foreach ($inputPath in $inputs) {
+            $targets = @($inputPath)
+            if (-not $isLiteral -and (Test-LoWildcard $inputPath)) {
+                $targets = @(Expand-LoWildcard $inputPath)
+                if ($targets.Count -eq 0) {
+                    Write-Error "Path not found: $inputPath" -Category ObjectNotFound -TargetObject $inputPath
+                    continue
+                }
+            }
+            foreach ($t in $targets) {
+                $lp = ConvertTo-LoPath $t
+                if (-not $lp) { continue }
+                if ([IO.File]::Exists($lp))           { [IO.FileInfo]::new($lp) }
+                elseif ([IO.Directory]::Exists($lp))  { [IO.DirectoryInfo]::new($lp) }
+                else { Write-Error "Path not found: $t" -Category ObjectNotFound -TargetObject $t }
+            }
+        }
+    }
+}
+
+function Rename-LoItem {
+    # Rename-Item の長パス版。-NewName には名前だけを指定する（パス区切り文字は不可）。
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
+    param(
+        [Parameter(Mandatory, Position = 0, ValueFromPipeline, ValueFromPipelineByPropertyName, ParameterSetName = 'Path')]
+        [Alias('FullName')]
+        [string]$Path,
+        [Parameter(Mandatory, Position = 0, ValueFromPipelineByPropertyName, ParameterSetName = 'LiteralPath')]
+        [Alias('PSPath')]
+        [string]$LiteralPath,
+        [Parameter(Mandatory, Position = 1)]
+        [string]$NewName,
+        [switch]$Force,
+        [switch]$PassThru
+    )
+    process {
+        $p = if ($PSCmdlet.ParameterSetName -eq 'LiteralPath') { $LiteralPath } else { $Path }
+        if ($NewName -match '[\\/:]') {
+            Write-Error "NewName には名前だけを指定してください: $NewName" -Category InvalidArgument -TargetObject $NewName
+            return
+        }
+        $lp = ConvertTo-LoPath $p
+        if (-not $lp) { return }
+        $isFile = [IO.File]::Exists($lp); $isDir = [IO.Directory]::Exists($lp)
+        if (-not ($isFile -or $isDir)) {
+            Write-Error "Path not found: $p" -Category ObjectNotFound -TargetObject $p
+            return
+        }
+        $parent = $lp.Substring(0, $lp.LastIndexOf('\'))
+        $newLp = $parent + '\' + $NewName
+        if ([IO.File]::Exists($newLp) -or [IO.Directory]::Exists($newLp)) {
+            if ($Force -and $isFile -and [IO.File]::Exists($newLp)) { [IO.File]::Delete($newLp) }
+            else {
+                Write-Error "Destination already exists: $NewName" -Category ResourceExists -TargetObject $NewName
+                return
+            }
+        }
+        if ($isFile) { [IO.File]::Move($lp, $newLp) } else { [IO.Directory]::Move($lp, $newLp) }
+        if ($PassThru) {
+            if ($isFile) { [IO.FileInfo]::new($newLp) } else { [IO.DirectoryInfo]::new($newLp) }
+        }
     }
 }
 
@@ -514,6 +762,9 @@ function Revoke-LoAccess {
 #   Get-LoChildItem '\\server\share\*\*.log' -File        # -Path のワイルドカード（中間セグメントも可）
 #   Get-LoChildItem '\\server\share\deep' -Depth 2        # 2階層下まで（-Recurse と併用も可）
 #   Remove-LoItem '\\server\share\temp\*.tmp' -Force      # ワイルドカードで一括削除
+#   Copy-LoItem '\\server\share\deep\folder' 'D:\backup' -Recurse   # フォルダ丸ごとコピー
+#   Get-LoItem '\\server\share\deep\file[1].txt' -LiteralPath       # 特殊文字を含む名前は -LiteralPath
+#   Rename-LoItem '\\server\share\deep\old.txt' 'new.txt'           # 名前変更
 #   Get-LoAcl '\\server\share\deep\folder' | Format-List Owner, Sddl
 #   Grant-LoAccess '\\server\share\deep\folder' -Identity 'DOMAIN\Group1' -Rights ReadAndExecute
 #   Revoke-LoAccess '\\server\share\deep\folder' -Identity 'DOMAIN\Group1'
