@@ -87,8 +87,12 @@ function ConvertFrom-LoPath {
 
 function Test-LoWildcard {
     # パスにワイルドカード文字（* ? [）が含まれているか
+    # \\?\ プレフィックス自体に '?' が含まれるため、先に外してから判定する
     param([Parameter(Mandatory)][string]$Path)
-    $Path -match '[*?[]'
+    $p = $Path
+    if ($p -match '^\\\\\?\\UNC\\') { $p = $p.Substring(8) }
+    elseif ($p -match '^\\\\\?\\') { $p = $p.Substring(4) }
+    $p -match '[*?[]'
 }
 
 function Expand-LoWildcard {
@@ -97,8 +101,10 @@ function Expand-LoWildcard {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
     process {
+        # \\?\ 付きで渡されても展開できるよう、まず通常形式に戻す
+        $plain = ConvertFrom-LoPath $Path
         # ワイルドカードを含まない先行セグメント（リテラルな基底）を切り出す
-        $segments = $Path -split '\\'
+        $segments = $plain -split '\\'
         $baseSegs = @(); $restSegs = @(); $hit = $false
         foreach ($s in $segments) {
             if (-not $hit -and $s -notmatch '[*?[]') { $baseSegs += $s }
