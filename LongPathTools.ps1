@@ -326,7 +326,7 @@ function Remove-LoItem {
                     $enumWarnings = @(); $enumErrors = @()
                     $items = @(Get-LoChildItem -Path $lp -Recurse -WarningVariable enumWarnings -ErrorVariable enumErrors)
                     if ($enumWarnings.Count -gt 0 -or $enumErrors.Count -gt 0) {
-                        Write-Error "列挙が不完全なため削除を中止しました: $onePath" -Category IncompleteParse -TargetObject $onePath
+                        Write-Error "列挙が不完全なため削除を中止しました: $onePath" -Category InvalidData -TargetObject $onePath
                         continue
                     }
                     # 深い順（区切り文字数→文字数）に並べ、1件の失敗で全体が止まらないよう個別に例外を握る
