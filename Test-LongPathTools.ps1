@@ -265,6 +265,78 @@ try {
         -not [bool]$rule
     }
 
+    # ---- LoIcacls テスト ----
+    $loIcacls = Join-Path $here 'LoIcacls.ps1'
+    Assert-Test 'LoIcacls /grant: 権限を付与できる（継承フラグ付き）' {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $deep /grant 'S-1-1-0:(OI)(CI)RX' /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $acl = Get-LoAcl $deep
+        $rule = $acl.Access | Where-Object { (Test-SidEquals $_ 'S-1-1-0') -and -not $_.IsInherited } | Select-Object -First 1
+        [bool]$rule -and
+        $rule.FileSystemRights -eq [System.Security.AccessControl.FileSystemRights]::ReadAndExecute -and
+        ($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0
+    }
+
+    Assert-Test 'LoIcacls 表示: (RX) を含む icacls 形式で出る' {
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $deep
+        $code = $LASTEXITCODE
+        $text = $out -join "`n"
+        $code -eq 0 -and $text -match '\(RX\)' -and $text -match 'Successfully processed 1 files'
+    }
+
+    Assert-Test 'LoIcacls /grant:r: 既存の付与が置き換わる' {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $deep /grant:r 'S-1-1-0:R' /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $acl = Get-LoAcl $deep
+        $rule = $acl.Access | Where-Object { (Test-SidEquals $_ 'S-1-1-0') -and -not $_.IsInherited } | Select-Object -First 1
+        [bool]$rule -and $rule.FileSystemRights -eq [System.Security.AccessControl.FileSystemRights]::Read
+    }
+
+    Assert-Test 'LoIcacls /deny と /remove' {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $deep /deny 'S-1-1-0:W' /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $acl = Get-LoAcl $deep
+        $deny = $acl.Access | Where-Object { (Test-SidEquals $_ 'S-1-1-0') -and $_.AccessControlType -eq 'Deny' -and -not $_.IsInherited }
+        if (-not $deny) { return $false }
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $deep /remove 'S-1-1-0' /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $acl2 = Get-LoAcl $deep
+        $left = $acl2.Access | Where-Object { (Test-SidEquals $_ 'S-1-1-0') -and -not $_.IsInherited }
+        -not [bool]$left
+    }
+
+    Assert-Test 'LoIcacls /inheritance:d と :e' {
+        $idir = "$base\ictest"
+        New-LoItem $idir | Out-Null
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $idir /inheritance:d /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $aclD = Get-LoAcl $idir
+        if (-not $aclD.AreAccessRulesProtected) { return $false }
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $idir /inheritance:e /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $aclE = Get-LoAcl $idir
+        -not $aclE.AreAccessRulesProtected
+    }
+
+    Assert-Test 'LoIcacls /T: 子フォルダ・ファイルにも適用される' {
+        New-LoItem "$base\ictree\sub" | Out-Null
+        [IO.File]::WriteAllText((ConvertTo-LoPath "$base\ictree\sub\f.txt"), 'x')
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls "$base\ictree" /grant 'S-1-1-0:R' /T /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        $aclF = Get-LoAcl "$base\ictree\sub\f.txt"
+        $rule = $aclF.Access | Where-Object { (Test-SidEquals $_ 'S-1-1-0') -and -not $_.IsInherited }
+        [bool]$rule
+    }
+
+    Assert-Test 'LoIcacls /setowner: 所有者を変更できる' {
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $odir = "$base\icowner"
+        New-LoItem $odir | Out-Null
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $odir /setowner $me /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $false }
+        (Get-LoAcl $odir).Owner -eq $me
+    }
+
     Assert-Test 'Remove-LoItem -Recurse: 深い階層ごと削除できる' {
         Remove-LoItem $base -Recurse -Force
         -not (Test-LoPath $base)
