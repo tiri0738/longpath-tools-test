@@ -7,6 +7,7 @@
 $ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $here 'LongPathTools.ps1')
+. (Join-Path $here 'ConvertTo-LoCommand.ps1')
 
 $script:results = @()
 function Test-SidEquals {
@@ -267,6 +268,29 @@ try {
     Assert-Test 'Remove-LoItem -Recurse: 深い階層ごと削除できる' {
         Remove-LoItem $base -Recurse -Force
         -not (Test-LoPath $base)
+    }
+
+    # ---- ConvertTo-LoCommand テスト ----
+    Assert-Test 'ConvertTo-LoCommand: 基本変換とパイプライン' {
+        (ConvertTo-LoCommand 'Get-ChildItem C:\data -Recurse | Remove-Item -Force') -eq 'Get-LoChildItem C:\data -Recurse | Remove-LoItem -Force'
+    }
+
+    Assert-Test 'ConvertTo-LoCommand: 文字列の中は変換されない' {
+        (ConvertTo-LoCommand 'Write-Host "Get-ChildItem"') -eq 'Write-Host "Get-ChildItem"'
+    }
+
+    Assert-Test 'ConvertTo-LoCommand: エイリアスは -IncludeAliases のときだけ変換される' {
+        $plain = ConvertTo-LoCommand 'gci C:\data'
+        $withAlias = ConvertTo-LoCommand 'gci C:\data' -IncludeAliases
+        $plain -eq 'gci C:\data' -and $withAlias -eq 'Get-LoChildItem C:\data'
+    }
+
+    Assert-Test 'ConvertTo-LoCommand: Test-Path / Rename-Item / Get-Item の変換' {
+        (ConvertTo-LoCommand 'if (Test-Path $p) { Rename-Item $p new.txt; Get-Item $p }') -eq 'if (Test-LoPath $p) { Rename-LoItem $p new.txt; Get-LoItem $p }'
+    }
+
+    Assert-Test 'ConvertTo-LoCommand: 対象外コマンドはそのまま' {
+        (ConvertTo-LoCommand 'Get-Content file.txt | Select-Object -First 3') -eq 'Get-Content file.txt | Select-Object -First 3'
     }
 }
 finally {
