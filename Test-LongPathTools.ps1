@@ -268,13 +268,19 @@ try {
     # ---- LoIcacls テスト ----
     $loIcacls = Join-Path $here 'LoIcacls.ps1'
     Assert-Test 'LoIcacls /grant: 権限を付与できる（継承フラグ付き）' {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $deep /grant 'S-1-1-0:(OI)(CI)RX' /Q | Out-Null
-        if ($LASTEXITCODE -ne 0) { return $false }
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $deep /grant 'S-1-1-0:(OI)(CI)RX' /Q 2>&1
+        $code = $LASTEXITCODE
         $acl = Get-LoAcl $deep
-        $rule = $acl.Access | Where-Object { (Test-SidEquals $_ 'S-1-1-0') -and -not $_.IsInherited } | Select-Object -First 1
-        [bool]$rule -and
-        $rule.FileSystemRights -eq [System.Security.AccessControl.FileSystemRights]::ReadAndExecute -and
-        ($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0
+        $rules = @($acl.Access | Where-Object { (Test-SidEquals $_ 'S-1-1-0') -and -not $_.IsInherited })
+        $desc = ($rules | ForEach-Object { "$($_.FileSystemRights)/$($_.InheritanceFlags)/$($_.PropagationFlags)" }) -join ';'
+        if ($code -ne 0) { throw "exit=$code out=[$($out -join '|')] rules=[$desc]" }
+        $rule = $rules | Select-Object -First 1
+        if (-not ([bool]$rule -and
+            $rule.FileSystemRights -eq [System.Security.AccessControl.FileSystemRights]::ReadAndExecute -and
+            ($rule.InheritanceFlags -band [System.Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0)) {
+            throw "assert failed rules=[$desc]"
+        }
+        $true
     }
 
     Assert-Test 'LoIcacls 表示: (RX) を含む icacls 形式で出る' {
@@ -285,11 +291,17 @@ try {
     }
 
     Assert-Test 'LoIcacls /grant:r: 既存の付与が置き換わる' {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $deep /grant:r 'S-1-1-0:R' /Q | Out-Null
-        if ($LASTEXITCODE -ne 0) { return $false }
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $loIcacls $deep /grant:r 'S-1-1-0:R' /Q 2>&1
+        $code = $LASTEXITCODE
         $acl = Get-LoAcl $deep
-        $rule = $acl.Access | Where-Object { (Test-SidEquals $_ 'S-1-1-0') -and -not $_.IsInherited } | Select-Object -First 1
-        [bool]$rule -and $rule.FileSystemRights -eq [System.Security.AccessControl.FileSystemRights]::Read
+        $rules = @($acl.Access | Where-Object { (Test-SidEquals $_ 'S-1-1-0') -and -not $_.IsInherited })
+        $desc = ($rules | ForEach-Object { "$($_.FileSystemRights)/$($_.InheritanceFlags)" }) -join ';'
+        if ($code -ne 0) { throw "exit=$code out=[$($out -join '|')] rules=[$desc]" }
+        $rule = $rules | Select-Object -First 1
+        if (-not ([bool]$rule -and $rule.FileSystemRights -eq [System.Security.AccessControl.FileSystemRights]::Read)) {
+            throw "assert failed rules=[$desc]"
+        }
+        $true
     }
 
     Assert-Test 'LoIcacls /deny と /remove' {
